@@ -9,6 +9,8 @@
 (define-constant ERR_LEASE_ALREADY_TERMINATED (err u107))
 (define-constant ERR_DEPOSIT_NOT_PAID (err u108))
 (define-constant ERR_RENT_OVERDUE (err u109))
+(define-constant ERR_REQUEST_NOT_FOUND (err u110))
+(define-constant ERR_REQUEST_ALREADY_COMPLETED (err u111))
 
 (define-map rental-agreements
     { agreement-id: uint }
@@ -59,7 +61,25 @@
     }
 )
 
+(define-map maintenance-requests
+    {
+        agreement-id: uint,
+        request-id: uint,
+    }
+    {
+        requested-by: principal,
+        issue-type: (string-ascii 64),
+        description: (string-ascii 512),
+        priority: (string-ascii 16),
+        status: (string-ascii 16),
+        created-at: uint,
+        completed-at: uint,
+        landlord-response: (string-ascii 512),
+    }
+)
+
 (define-data-var next-agreement-id uint u1)
+(define-data-var next-request-id uint u1)
 
 (define-read-only (get-agreement (agreement-id uint))
     (map-get? rental-agreements { agreement-id: agreement-id })
@@ -85,6 +105,16 @@
     (map-get? agreement-disputes { agreement-id: agreement-id })
 )
 
+(define-read-only (get-maintenance-request
+        (agreement-id uint)
+        (request-id uint)
+    )
+    (map-get? maintenance-requests {
+        agreement-id: agreement-id,
+        request-id: request-id,
+    })
+)
+
 (define-read-only (is-lease-active (agreement-id uint))
     (match (get-agreement agreement-id)
         agreement (let (
@@ -100,6 +130,89 @@
             )
         )
         false
+    )
+)
+
+(define-public (create-maintenance-request
+        (agreement-id uint)
+        (issue-type (string-ascii 64))
+        (description (string-ascii 512))
+        (priority (string-ascii 16))
+    )
+    (match (get-agreement agreement-id)
+        agreement (let (
+                (tenant (get tenant agreement))
+                (request-id (var-get next-request-id))
+                (current-block stacks-block-height)
+            )
+            (asserts! (is-eq tx-sender tenant) ERR_NOT_AUTHORIZED)
+            (asserts! (is-lease-active agreement-id) ERR_LEASE_EXPIRED)
+
+            (map-set maintenance-requests {
+                agreement-id: agreement-id,
+                request-id: request-id,
+            } {
+                requested-by: tx-sender,
+                issue-type: issue-type,
+                description: description,
+                priority: priority,
+                status: "pending",
+                created-at: current-block,
+                completed-at: u0,
+                landlord-response: "",
+            })
+
+            (var-set next-request-id (+ request-id u1))
+            (ok request-id)
+        )
+        ERR_NOT_FOUND
+    )
+)
+
+(define-public (respond-to-maintenance-request
+        (agreement-id uint)
+        (request-id uint)
+        (response (string-ascii 512))
+        (new-status (string-ascii 16))
+    )
+    (match (get-agreement agreement-id)
+        agreement (let (
+                (landlord (get landlord agreement))
+                (request-exists (get-maintenance-request agreement-id request-id))
+            )
+            (asserts! (is-eq tx-sender landlord) ERR_NOT_AUTHORIZED)
+            (asserts! (is-some request-exists) ERR_REQUEST_NOT_FOUND)
+
+            (match request-exists
+                request (let (
+                        (current-status (get status request))
+                        (current-block stacks-block-height)
+                        (completed-at (if (is-eq new-status "completed")
+                            current-block
+                            u0
+                        ))
+                    )
+                    (asserts! (not (is-eq current-status "completed"))
+                        ERR_REQUEST_ALREADY_COMPLETED
+                    )
+
+                    (map-set maintenance-requests {
+                        agreement-id: agreement-id,
+                        request-id: request-id,
+                    }
+                        (merge request {
+                            status: new-status,
+                            completed-at: completed-at,
+                            landlord-response: response,
+                        })
+                    )
+
+                    (ok true)
+                )
+                ERR_REQUEST_NOT_FOUND
+            )
+        )
+        ERR_NOT_FOUND
     )
 )
 
