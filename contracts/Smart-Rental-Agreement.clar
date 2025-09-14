@@ -11,6 +11,9 @@
 (define-constant ERR_RENT_OVERDUE (err u109))
 (define-constant ERR_REQUEST_NOT_FOUND (err u110))
 (define-constant ERR_REQUEST_ALREADY_COMPLETED (err u111))
+(define-constant ERR_INSPECTION_EXISTS (err u112))
+(define-constant ERR_INSPECTION_NOT_FOUND (err u113))
+(define-constant ERR_INVALID_RATING (err u114))
 
 (define-map rental-agreements
     { agreement-id: uint }
@@ -78,8 +81,29 @@
     }
 )
 
+(define-map property-inspections
+    {
+        agreement-id: uint,
+        inspection-id: uint,
+    }
+    {
+        inspector: principal,
+        inspection-type: (string-ascii 32),
+        overall-rating: uint,
+        room-ratings: (list 10 {
+            room: (string-ascii 32),
+            rating: uint,
+        }),
+        damages-found: (string-ascii 1024),
+        photo-hashes: (list 20 (string-ascii 64)),
+        inspection-date: uint,
+        notes: (string-ascii 512),
+    }
+)
+
 (define-data-var next-agreement-id uint u1)
 (define-data-var next-request-id uint u1)
+(define-data-var next-inspection-id uint u1)
 
 (define-read-only (get-agreement (agreement-id uint))
     (map-get? rental-agreements { agreement-id: agreement-id })
@@ -112,6 +136,16 @@
     (map-get? maintenance-requests {
         agreement-id: agreement-id,
         request-id: request-id,
+    })
+)
+
+(define-read-only (get-inspection
+        (agreement-id uint)
+        (inspection-id uint)
+    )
+    (map-get? property-inspections {
+        agreement-id: agreement-id,
+        inspection-id: inspection-id,
     })
 )
 
@@ -503,5 +537,110 @@
             )
         )
         false
+    )
+)
+
+(define-read-only (validate-room-ratings (room-ratings (list 10 {
+    room: (string-ascii 32),
+    rating: uint,
+})))
+    (fold validate-single-rating room-ratings true)
+)
+
+(define-read-only (validate-single-rating
+        (room-rating {
+            room: (string-ascii 32),
+            rating: uint,
+        })
+        (valid-so-far bool)
+    )
+    (and
+        valid-so-far
+        (<= (get rating room-rating) u10)
+        (> (get rating room-rating) u0)
+    )
+)
+
+(define-public (create-property-inspection
+        (agreement-id uint)
+        (inspection-type (string-ascii 32))
+        (overall-rating uint)
+        (room-ratings (list 10 {
+            room: (string-ascii 32),
+            rating: uint,
+        }))
+        (damages-found (string-ascii 1024))
+        (photo-hashes (list 20 (string-ascii 64)))
+        (notes (string-ascii 512))
+    )
+    (match (get-agreement agreement-id)
+        agreement (let (
+                (landlord (get landlord agreement))
+                (tenant (get tenant agreement))
+                (inspection-id (var-get next-inspection-id))
+                (current-block stacks-block-height)
+                (inspection-exists (is-some (get-inspection agreement-id inspection-id)))
+            )
+            (asserts! (or (is-eq tx-sender landlord) (is-eq tx-sender tenant))
+                ERR_NOT_AUTHORIZED
+            )
+            (asserts! (not inspection-exists) ERR_INSPECTION_EXISTS)
+            (asserts! (and (<= overall-rating u10) (> overall-rating u0))
+                ERR_INVALID_RATING
+            )
+            (asserts! (validate-room-ratings room-ratings) ERR_INVALID_RATING)
+
+            (map-set property-inspections {
+                agreement-id: agreement-id,
+                inspection-id: inspection-id,
+            } {
+                inspector: tx-sender,
+                inspection-type: inspection-type,
+                overall-rating: overall-rating,
+                room-ratings: room-ratings,
+                damages-found: damages-found,
+                photo-hashes: photo-hashes,
+                inspection-date: current-block,
+                notes: notes,
+            })
+
+            (var-set next-inspection-id (+ inspection-id u1))
+            (ok inspection-id)
+        )
+        ERR_NOT_FOUND
+    )
+)
+
+(define-public (update-inspection-photos
+        (agreement-id uint)
+        (inspection-id uint)
+        (new-photo-hashes (list 20 (string-ascii 64)))
+    )
+    (match (get-inspection agreement-id inspection-id)
+        inspection (let (
+                (inspector (get inspector inspection))
+                (agreement (unwrap! (get-agreement agreement-id) ERR_NOT_FOUND))
+                (landlord (get landlord agreement))
+                (tenant (get tenant agreement))
+            )
+            (asserts!
+                (or
+                    (is-eq tx-sender inspector)
+                    (is-eq tx-sender landlord)
+                    (is-eq tx-sender tenant)
+                )
+                ERR_NOT_AUTHORIZED
+            )
+
+            (map-set property-inspections {
+                agreement-id: agreement-id,
+                inspection-id: inspection-id,
+            }
+                (merge inspection { photo-hashes: new-photo-hashes })
+            )
+
+            (ok true)
+        )
+        ERR_INSPECTION_NOT_FOUND
     )
 )
