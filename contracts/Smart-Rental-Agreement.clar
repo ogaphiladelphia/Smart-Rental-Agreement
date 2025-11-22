@@ -540,6 +540,37 @@
     )
 )
 
+(define-read-only (get-agreement-summary (agreement-id uint))
+    (match (get-agreement agreement-id)
+        agreement (let (
+                (landlord (get landlord agreement))
+                (tenant (get tenant agreement))
+                (rent-amount (get rent-amount agreement))
+                (security-deposit (get security-deposit agreement))
+                (lease-start (get lease-start agreement))
+                (lease-end (get lease-end agreement))
+                (deposit-paid (get deposit-paid agreement))
+                (terminated (get terminated agreement))
+                (is-active (is-lease-active agreement-id))
+                (rent-overdue (get-overdue-rent agreement-id))
+            )
+            (some {
+                landlord: landlord,
+                tenant: tenant,
+                rent-amount: rent-amount,
+                security-deposit: security-deposit,
+                lease-start: lease-start,
+                lease-end: lease-end,
+                deposit-paid: deposit-paid,
+                terminated: terminated,
+                is-active: is-active,
+                rent-overdue: rent-overdue,
+            })
+        )
+        none
+    )
+)
+
 (define-read-only (validate-room-ratings (room-ratings (list 10 {
     room: (string-ascii 32),
     rating: uint,
